@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""ClassicRunHelper host tool.
+
+  crh.py sniff  [-t SECONDS]                show EtherTalk traffic
+  crh.py lookup [PATTERN]                   NBP lookup, e.g. "=:=@*" (default)
+  crh.py ping                               query the receiver on the classic Mac
+  crh.py push FILE... [--no-launch] [-w S]  send files, then launch the last application
+  crh.py ls                                 list the receiver's folder
+  crh.py get NAME... [-o PATH] [--text|--macbinary]   fetch files
+  crh.py rm NAME...                         delete files
+
+All commands take -i INTERFACE (default: $CRH_INTERFACE, else the first active
+wired Ethernet port; Wi-Fi usually doesn't pass AppleTalk).
+
+Exit codes: 0 ok, 1 error, 2 receiver not found, 3 Mac still busy after --wait,
+            4 the Mac reported an error writing a file.
+"""
+
+import argparse
+import os
+import struct
+import subprocess
+import sys
+import time
+
+from atalk.atp import ATPEndpoint
+from atalk.bpf import BPFDevice, choose_interface, interface_active, is_wireless
+from atalk.ethertalk import EtherTalkNode, describe
+from crhproto import (NBP_TYPE, Busy, MacError, MacFile, delete_file, find_receivers, get_file,
+                      list_files, ping, push, to_macbinary)
+
+
+
+def cmd_sniff(args):
+    dev = BPFDevice(args.interface)
+    print(f"sniffing EtherTalk on {args.interface} for {args.time}s ...")
+    end = time.monotonic() + args.time
+    count = 0
+    try:
+        while time.monotonic() < end:
+            for f in dev.recv(end - time.monotonic()):
+                count += 1
+                print(f"{time.strftime('%H:%M:%S')} {describe(f)}")
+    except KeyboardInterrupt:
+        pass
+    print(f"{count} frames")
+
+
+def parse_entity(s):
+    obj, _, rest = s.partition(":")
+    typ, _, zone = rest.partition("@")
+    return obj or "=", typ or "=", zone or "*"
+
+
+def cmd_lookup(args):
+    node = EtherTalkNode(args.interface, verbose=args.verbose)
+    try:
+        node.acquire_address()
+        print(f"our address: {node.net}.{node.node}")
+        obj, typ, zone = parse_entity(args.pattern)
+        results = node.nbp_lookup(obj, typ, zone, timeout=args.time)
+        if not results:
+            print("no NBP replies")
+        for (o, t, z), (net, nd, sock) in sorted(results.items()):
+            print(f"{o}:{t}@{z}  ->  {net}.{nd}:{sock}")
+    finally:
+        node.close()
+
+
+EXIT_OK, EXIT_ERROR, EXIT_NOT_FOUND, EXIT_BUSY, EXIT_MAC_ERROR = 0, 1, 2, 3, 4
+
+
+class Fail(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def say(msg):
+    """Progress and status messages go to stderr, so stdout carries only results."""
+    print(msg, file=sys.stderr, flush=True)
+
+
+class Session:
+    """Our EtherTalk node plus the receiver we talk to."""
+
+    def __init__(self, args):
+        self.args = args
+        self.node = EtherTalkNode(args.interface, verbose=args.verbose)
+        self.node.acquire_address()
+        self.ep = ATPEndpoint(self.node)
+        self.dst = None
+        self.obj = None
+
+    def find(self):
+        found = find_receivers(self.node, self.args.name)
+        if not found:
+            self.dst = None
+            return False
+        (self.obj, _t, _z), self.dst = sorted(found.items())[0]
+        if len(found) > 1:
+            say(f"several receivers found; using {self.obj!r} (choose with -n)")
+        return True
+
+    def wait_until_free(self, deadline, allow_running=False):
+        """Return the receiver's PING info once it is idle (or, with allow_running,
+        merely not receiving); raise Fail on timeout."""
+        last = None
+        while True:
+            if self.dst is None and not self.find():
+                status = f"no receiver found ({self.args.name}:{NBP_TYPE}@*)"
+                info = None
+            else:
+                try:
+                    info = ping(self.ep, self.dst)
+                except TimeoutError:
+                    self.dst = None
+                    continue
+                if info["state"] == "idle" or (allow_running and info["state"] == "running"):
+                    return info
+                status = describe_busy(info)
+            if time.monotonic() >= deadline:
+                code = EXIT_NOT_FOUND if info is None else EXIT_BUSY
+                raise Fail(code, f"gave up waiting: {status}")
+            if status != last:
+                say(f"waiting: {status}")
+                last = status
+            self.node.pump(min(2.0, max(deadline - time.monotonic(), 0)))
+
+    def close(self):
+        self.node.close()
+
+
+def retry_busy(sess, deadline, fn):
+    """Run fn(), waiting out 'receiving' busy replies until the deadline."""
+    while True:
+        try:
+            return fn()
+        except Busy as b:
+            say(f"receiver busy: {b}")
+            sess.wait_until_free(deadline, allow_running=True)
+
+
+def open_session(args):
+    sess = Session(args)
+    sess.wait_until_free(time.monotonic() + args.wait, allow_running=True)
+    return sess
+
+
+def cmd_ls(args):
+    sess = open_session(args)
+    deadline = time.monotonic() + args.wait
+    try:
+        files = retry_busy(sess, deadline, lambda: list_files(sess.ep, sess.dst))
+        for name, ftype, creator, dlen, rlen, mtime in files:
+            when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(mtime))
+            print(f"{ftype.decode('mac_roman'):4} {creator.decode('mac_roman'):4} {dlen:9} {rlen:9}  {when}  {name}")
+    finally:
+        sess.close()
+
+
+def _local_name(mac_name):
+    return mac_name.replace("/", ":")
+
+
+def write_native(path, mf):
+    """Write a Mac file as a macOS file, keeping its resource fork and type/creator."""
+    with open(path, "wb") as f:
+        f.write(mf.data)
+    if mf.rsrc:
+        with open(os.path.join(path, "..namedfork", "rsrc"), "wb") as f:
+            f.write(mf.rsrc)
+    if mf.type != b"\0\0\0\0" or mf.creator != b"\0\0\0\0":
+        finfo = mf.type + mf.creator + struct.pack(">H", mf.flags & ~0x0100) + bytes(22)
+        subprocess.run(["xattr", "-wx", "com.apple.FinderInfo", finfo.hex(), path], check=True)
+
+
+def cmd_get(args):
+    sess = open_session(args)
+    deadline = time.monotonic() + args.wait
+    tty = sys.stderr.isatty()
+    try:
+        for name in args.names:
+            def progress(done, tot):
+                if tty:
+                    print(f"\r  {done}/{tot} bytes", end="", file=sys.stderr, flush=True)
+            t = time.monotonic()
+            try:
+                mf = retry_busy(sess, deadline, lambda: get_file(sess.ep, sess.dst, name, progress))
+            except MacError as e:
+                raise Fail(EXIT_MAC_ERROR, str(e))
+            if tty:
+                print(file=sys.stderr)
+            secs = time.monotonic() - t
+            size = len(mf.data) + len(mf.rsrc)
+
+            if args.output == "-":
+                data = mf.data
+                if args.text:
+                    data = data.decode("mac_roman").replace("\r", "\n").encode()
+                sys.stdout.buffer.write(data)
+                sys.stdout.flush()
+            else:
+                out = args.output or "."
+                path = os.path.join(out, _local_name(name)) if os.path.isdir(out) else out
+                if args.macbinary:
+                    path = path if path != os.path.join(out, _local_name(name)) else path + ".bin"
+                    with open(path, "wb") as f:
+                        f.write(to_macbinary(mf))
+                elif args.text:
+                    with open(path, "w", encoding="utf-8", newline="") as f:
+                        f.write(mf.data.decode("mac_roman").replace("\r", "\n"))
+                else:
+                    write_native(path, mf)
+                say(f"{name}: {size} bytes in {secs:.1f}s -> {path}")
+    finally:
+        sess.close()
+
+
+def cmd_rm(args):
+    sess = open_session(args)
+    deadline = time.monotonic() + args.wait
+    try:
+        for name in args.names:
+            try:
+                retry_busy(sess, deadline, lambda: delete_file(sess.ep, sess.dst, name))
+            except MacError as e:
+                raise Fail(EXIT_MAC_ERROR, str(e))
+            say(f"deleted {name}")
+    finally:
+        sess.close()
+
+
+def describe_busy(info):
+    if info["state"] == "running":
+        return f"Mac is running {info.get('app') or 'an application'}"
+    if info["state"] in ("receiving", "finishing"):
+        return f"receiving another file ({info['done']}/{info['total']} bytes)"
+    return info["state"]
+
+
+def cmd_ping(args):
+    sess = Session(args)
+    try:
+        if not sess.find():
+            raise Fail(EXIT_NOT_FOUND, f"no receiver found ({args.name}:{NBP_TYPE}@*) - is it running on the Mac?")
+        t = time.monotonic()
+        info = ping(sess.ep, sess.dst)
+        ms = (time.monotonic() - t) * 1000
+        say(f"{sess.obj} at {sess.dst[0]}.{sess.dst[1]}:{sess.dst[2]}  ({ms:.0f} ms)")
+        for k, v in info.items():
+            say(f"  {k}: {v}")
+    finally:
+        sess.close()
+
+
+def cmd_push(args):
+    files = [MacFile.load(p) for p in args.files]
+    if args.as_name:
+        if len(files) != 1:
+            raise Fail(EXIT_ERROR, "--as only works with a single file")
+        files[0].name = args.as_name
+    for mf in files:
+        if not 1 <= len(mf.name.encode("mac_roman")) <= 31 or ":" in mf.name:
+            raise Fail(EXIT_ERROR, f"bad Mac file name {mf.name!r} (1-31 characters, no colon)")
+    # launch the last application in the list, unless told not to
+    launch_idx = None
+    if not args.no_launch:
+        apps = [i for i, mf in enumerate(files) if mf.is_app]
+        launch_idx = apps[-1] if apps else None
+
+    sess = Session(args)
+    deadline = time.monotonic() + args.wait
+    tty = sys.stdout.isatty()
+    try:
+        sess.wait_until_free(deadline)
+        say(f"receiver: {sess.obj} at {sess.dst[0]}.{sess.dst[1]}")
+        for i, mf in enumerate(files):
+            launch = i == launch_idx
+            say(f"sending {mf.describe()}" + (" and launching it" if launch else ""))
+
+            def progress(done, tot):
+                if tty:
+                    print(f"\r  {done}/{tot} bytes ({100 * done // max(tot, 1)}%)", end="", flush=True)
+
+            while True:
+                try:
+                    err, written, secs = push(sess.ep, sess.dst, mf, launch=launch, progress=progress)
+                    break
+                except Busy as b:
+                    say(f"receiver busy: {b}")
+                    sess.wait_until_free(deadline)
+            if tty:
+                print()
+            if err:
+                raise Fail(EXIT_MAC_ERROR, f"Mac reported error {err} writing {mf.name!r}")
+            total = len(mf.data) + len(mf.rsrc)
+            rate = total / secs / 1024 if secs else 0
+            say(f"  {written} bytes in {secs:.1f}s ({rate:.1f} KB/s)")
+        say("launched " + repr(files[launch_idx].name) if launch_idx is not None else "done (nothing launched)")
+    except TimeoutError as e:
+        raise Fail(EXIT_ERROR, str(e))
+    finally:
+        sess.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("sniff")
+    s.add_argument("-t", "--time", type=float, default=20)
+    s.set_defaults(func=cmd_sniff)
+
+    lk = sub.add_parser("lookup")
+    lk.add_argument("pattern", nargs="?", default="=:=@*")
+    lk.add_argument("-t", "--time", type=float, default=4)
+    lk.add_argument("-v", "--verbose", action="store_true")
+    lk.set_defaults(func=cmd_lookup)
+
+    p = sub.add_parser("ping", help="query the receiver")
+    p.set_defaults(func=cmd_ping)
+
+    pu = sub.add_parser("push", help="send files and launch the last application")
+    pu.add_argument("files", nargs="+", metavar="FILE",
+                    help="MacBinary (.bin) or native macOS file (e.g. Retro68's Foo.APPL)")
+    pu.add_argument("--as", dest="as_name", help="name to save it under on the Mac (single file)")
+    pu.add_argument("--no-launch", action="store_true")
+    pu.add_argument("-w", "--wait", type=float, default=600,
+                    help="seconds to wait while the Mac is busy or the receiver is missing (default 600)")
+    pu.set_defaults(func=cmd_push)
+
+    ls = sub.add_parser("ls", help="list the files in the receiver's folder")
+    ls.set_defaults(func=cmd_ls)
+
+    g = sub.add_parser("get", help="fetch files from the receiver's folder")
+    g.add_argument("names", nargs="+", metavar="NAME")
+    g.add_argument("-o", "--output", help="output file or directory ('-' = stdout; default: current directory)")
+    fmt = g.add_mutually_exclusive_group()
+    fmt.add_argument("--text", action="store_true", help="data fork only, Mac Roman/CR -> UTF-8/LF")
+    fmt.add_argument("--macbinary", action="store_true", help="write a MacBinary .bin with both forks")
+    g.set_defaults(func=cmd_get)
+
+    rm = sub.add_parser("rm", help="delete files from the receiver's folder")
+    rm.add_argument("names", nargs="+", metavar="NAME")
+    rm.set_defaults(func=cmd_rm)
+
+    for sp in (ls, g, rm):
+        sp.add_argument("-w", "--wait", type=float, default=600,
+                        help="seconds to wait while the receiver is busy or missing (default 600)")
+
+    for sp in (s, lk, p, pu, ls, g, rm):
+        sp.add_argument("-i", "--interface",
+                        help="network interface (default: $CRH_INTERFACE, else the first active wired Ethernet port)")
+    for sp in (p, pu, ls, g, rm):
+        sp.add_argument("-n", "--name", default="=", help="receiver's NBP object name (default: any)")
+        sp.add_argument("-v", "--verbose", action="store_true")
+
+    args = ap.parse_args()
+    try:
+        args.interface = choose_interface(args.interface)
+        if not interface_active(args.interface):
+            say(f"note: {args.interface} is not active (no link)")
+        elif is_wireless(args.interface):
+            say(f"note: {args.interface} is Wi-Fi; AppleTalk usually only works over wired Ethernet")
+        args.func(args)
+    except RuntimeError as e:
+        print(f"crh: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    except Fail as f:
+        print(f"crh: {f}", file=sys.stderr)
+        return f.code
+    except KeyboardInterrupt:
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

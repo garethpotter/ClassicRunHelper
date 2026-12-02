@@ -1,0 +1,153 @@
+# ClassicRunHelper
+
+Push programs from a modern Mac to a 68k Mac running System 6 over AppleTalk,
+run them there, and fetch files (logs, screenshots, output) back. It's meant for
+development: build with [Retro68](https://github.com/autc04/Retro68), then send
+the build to real hardware and run it with one command.
+
+```sh
+python3 host/crh.py push build/MyApp.APPL        # copy it over and launch it
+python3 host/crh.py get "MyApp Log" --text       # bring its log back
+```
+
+It has two parts:
+
+- **`host/`**: a command-line tool for macOS. It speaks EtherTalk (AppleTalk over
+  Ethernet) itself through BPF, so it needs no AppleTalk support from macOS (which
+  dropped it in 10.6). It is pure Python 3 standard library.
+- **`mac/`**: the receiver for the classic Mac. **ClassicRunHelper** is a control panel
+  (cdev) with a built-in INIT that listens in the background. **CRH Receiver** is the
+  same receiver as an ordinary application, for testing.
+
+[PROTOCOL.md](PROTOCOL.md) describes the wire protocol: NBP for discovery, and
+ATP transactions in which the classic Mac pulls files from the host.
+
+## Requirements
+
+- **Modern Mac:** macOS with Python 3.8 or later, and a **wired Ethernet** port on
+  the same network as the classic Mac's AppleTalk. Wi-Fi generally doesn't work,
+  because access points tend to drop the AppleTalk multicast.
+- **BPF access** for sending and receiving raw Ethernet frames. Installing
+  [Wireshark](https://www.wireshark.org)'s *ChmodBPF* adds an `access_bpf` group;
+  make sure your user is in it. Otherwise, run the tool with `sudo`.
+- **Classic Mac:** AppleTalk active in the Chooser, and reachable from Ethernet. A
+  LocalTalk-only Mac needs a LocalTalk-to-EtherTalk bridge (developed with an
+  AsantéTalk). An Ethernet-equipped Mac using EtherTalk Phase 2 should work directly.
+- Tested on a Mac Plus with System 6.0.7, **without MultiFinder**. Other
+  configurations are untested; see [Limitations](#limitations).
+
+## Installing the receiver
+
+Build it (see [Building](#building)), or for a quick start copy
+`CRH Receiver` to the classic Mac and run it. For everyday use, put
+**ClassicRunHelper** in the System Folder and restart. Its icon appears during
+startup (crossed out if listening is switched off). From then on it listens
+whenever AppleTalk is active:
+
+- Received files go in the **CRH Files** folder at the root of the startup disk.
+  Received applications run from there, so data files pushed alongside them can be
+  found.
+- Without MultiFinder a launch replaces the current application, so received
+  applications are launched **only while the Finder is the current application**.
+  While anything else is running, pushes are refused as busy, and the host tool waits
+  until you quit back to the Finder.
+- The control panel shows the status and has two switches: *Listen over
+  AppleTalk* and *Launch received applications*.
+
+## Using the host tool
+
+```sh
+python3 host/crh.py push FILE... [--no-launch] [--as NAME] [-w SECONDS]
+python3 host/crh.py get NAME... [-o PATH|-] [--text | --macbinary]
+python3 host/crh.py ls
+python3 host/crh.py rm NAME...
+python3 host/crh.py ping
+```
+
+- **push** copies files over, replacing files with the same name, then launches the
+  **last application** in the list. A `FILE` is MacBinary (`Foo.bin`) or a native
+  macOS file with its resource fork and Finder info. That includes Retro68's
+  `Foo.APPL`, which arrives as `Foo`.
+- **get** fetches files. By default it writes a native macOS file with its resource
+  fork and type/creator, into the current directory or `-o`.
+  - `--text` converts the data fork from Mac Roman with CR line endings to UTF-8 with LF.
+  - `-o -` writes the data fork to stdout.
+  - `--macbinary` writes a `.bin` file.
+- **ls** lists the folder: type, creator, data and resource sizes, date, name.
+- **rm** deletes files.
+- **ping** shows the receiver's state, free system heap, and the running application.
+
+The tool finds the receiver by its AppleTalk name, `<Chooser name>:CRHelper`.
+`-n NAME` picks a particular Mac if there are several.
+
+It uses the first active wired Ethernet port. To choose another, use
+`-i INTERFACE` or set `CRH_INTERFACE`.
+
+Every command waits up to `-w` seconds (default 600) while the classic Mac is busy or
+can't be found. `push` also waits while an application is running; `get`, `ls` and
+`rm` work at any time. Results go to stdout; progress and status messages go to
+stderr. This makes the tool easy to script, or to hand to a coding agent:
+
+| exit code | meaning |
+| --------: | ------- |
+| 0 | success |
+| 1 | error on this side (bad file, network or protocol failure) |
+| 2 | no receiver found within `--wait` |
+| 3 | the classic Mac stayed busy for the whole `--wait` |
+| 4 | the classic Mac reported an error (file not found, disk full, file in use, ...) |
+
+A typical loop for something that needs a data file beside it:
+
+```sh
+python3 host/crh.py push "Game ROM" --no-launch      # once; it stays beside the app
+python3 host/crh.py push build/Game.APPL             # after each build
+python3 host/crh.py get "Game Log" --text -o game-log.txt
+```
+
+`sniff` and `lookup` are for troubleshooting: they show the EtherTalk traffic on
+the wire and every NBP name on the network.
+
+### Speed
+
+On a Mac Plus behind an AsantéTalk bridge, the network runs at about 19 KB/s,
+which is close to what LocalTalk can carry. The receiver keeps two requests in
+flight. In practice the classic Mac's disk is often the limit: the receiver flushes
+the volume before reporting success, so that a crashing test build can't leave it
+damaged.
+
+## Limitations
+
+- Developed and tested on System 6.0.7 without MultiFinder only. The receiver
+  uses the System 6 `_Launch` call, which replaces the running application. Under
+  MultiFinder or System 7 that would need `launchContinue` and a different
+  definition of "busy". That isn't done yet.
+- Files go in one fixed folder. Names are plain file names (no paths), up to 31
+  characters.
+- There's no authentication. Anyone on the AppleTalk network can push and run code,
+  so use it on a network you trust, and switch listening off in the control panel
+  when you don't need it.
+
+## Building
+
+The classic Mac side needs a Retro68 toolchain:
+
+```sh
+cd mac
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=<retro68-build>/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake
+cmake --build build
+```
+
+This produces `build/ClassicRunHelper.bin` (the control panel with its INIT) and
+`build/CRHReceiver.bin` (the test application), both MacBinary.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). This covers everything except the third-party file
+listed below.
+
+## Credits
+
+- `mac/src/ShowInitIcon.c`/`.h`: Peter N. Lewis, Jim Walker and François Pottier's
+  ShowInitIcon (1995), freely distributed for INIT authors, via Retro68's
+  SystemExtension sample. It is not covered by the MIT licence.
+- Built with Retro68 by Wolfgang Thaller.
