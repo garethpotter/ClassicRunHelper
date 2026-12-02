@@ -1,44 +1,72 @@
 #!/usr/bin/env python3
-"""Generate src/icons.r: a compact Mac with a download arrow, plus a crossed-out
-variant for the 'disabled' startup icon."""
+"""Generate src/icons.r: a Mac Plus with a "run" triangle on its screen, plus a
+crossed-out variant for the 'disabled' startup icon.
+
+  python3 tools/make_icons.py            write src/icons.r
+  python3 tools/make_icons.py --png DIR  also write enlarged PNG previews
+"""
 import os
+import struct
+import sys
+import zlib
 
 W = H = 32
 
+# The Mac Plus front, 1 bit: '#' black, '.' white, ' ' outside the icon.
+# Outline copied from System 6's General control panel icon (a Mac Plus),
+# with a "run" triangle on the screen.
+PLUS = """
+     ######################
+    #......................#
+    #......................#
+    #...################...#
+    #..#................#..#
+    #..#................#..#
+    #..#......#.........#..#
+    #..#......##........#..#
+    #..#......###.......#..#
+    #..#......####......#..#
+    #..#......#####.....#..#
+    #..#......####......#..#
+    #..#......###.......#..#
+    #..#......##........#..#
+    #..#......#.........#..#
+    #..#................#..#
+    #...################...#
+    #......................#
+    #......................#
+    #......................#
+    #......................#
+    #...........########...#
+    #......................#
+    #......................#
+    #......................#
+    #......................#
+     ######################
+     #....................#
+     #....................#
+     #....................#
+     ######################
 
-def blank():
-    return [[0] * W for _ in range(H)]
+"""
 
 
-def rect(g, x0, y0, x1, y1, fill=False, v=1):
-    for y in range(y0, y1 + 1):
-        for x in range(x0, x1 + 1):
-            if fill or y in (y0, y1) or x in (x0, x1):
-                g[y][x] = v
+def parse(art):
+    rows = [r for r in art.split("\n")[1:-1]]
+    assert len(rows) == H, len(rows)
+    icon = [[1 if (x < len(r) and r[x] == "#") else 0 for x in range(W)] for r in rows]
+    mask = [[1 if (x < len(r) and r[x] in "#.") else 0 for x in range(W)] for r in rows]
+    return icon, mask
 
 
-icon = blank()
-rect(icon, 6, 0, 25, 27)                 # case
-rect(icon, 9, 3, 22, 15)                 # screen
-rect(icon, 15, 5, 16, 10, fill=True)     # arrow shaft
-for i, y in enumerate(range(11, 14)):    # arrow head
-    for x in range(13 + i, 19 - i):
-        icon[y][x] = 1
-rect(icon, 15, 20, 22, 20, fill=True)    # floppy slot
-rect(icon, 8, 23, 9, 23, fill=True)      # apple-ish badge
-rect(icon, 6, 28, 25, 31)                # base
-rect(icon, 6, 27, 25, 27, fill=True)
-
-mask = blank()
-rect(mask, 6, 0, 25, 31, fill=True)
+icon, mask = parse(PLUS)
 
 crossed = [row[:] for row in icon]
 for i in range(32):
     for d in (0, 1):
-        if 0 <= i + d < 32:
-            crossed[i][min(31, i + d)] = 1
-            crossed[i][max(0, 31 - i - d)] = 1
-crossed_mask = [[1] * W for _ in range(H)]
+        crossed[i][min(31, i + d)] = 1
+        crossed[i][max(0, 31 - i - d)] = 1
+crossed_mask = [[m | c for m, c in zip(mr, cr)] for mr, cr in zip(mask, crossed)]
 
 
 def hexrows(g):
@@ -53,9 +81,28 @@ def hexrows(g):
 
 def icn(res_id, g, m, name):
     rows = hexrows(g) + hexrows(m)
-    lines = [' '.join(rows[i:i + 4]) for i in range(0, 64, 4)]
+    lines = [" ".join(rows[i:i + 4]) for i in range(0, 64, 4)]
     body = "\n".join(f'\t$"{l}"' for l in lines)
-    return f'data \'ICN#\' ({res_id}, "{name}", purgeable) {{\n{body}\n}};\n'
+    return f"data 'ICN#' ({res_id}, \"{name}\", purgeable) {{\n{body}\n}};\n"
+
+
+def write_png(path, g, m, scale=8):
+    """Black icon on white inside the mask, grey outside, enlarged."""
+    raw = bytearray()
+    for y in range(H * scale):
+        raw.append(0)
+        for x in range(W * scale):
+            gx, gy = x // scale, y // scale
+            v = 0 if g[gy][gx] else (255 if m[gy][gx] else 200)
+            raw += bytes((v, v, v))
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", W * scale, H * scale, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(png)
 
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -65,3 +112,10 @@ with open(os.path.join(here, "..", "src", "icons.r"), "w") as f:
     f.write("\n")
     f.write(icn(-4063, crossed, crossed_mask, "ClassicRunHelper off"))
 print("wrote src/icons.r")
+
+if "--png" in sys.argv:
+    out = sys.argv[sys.argv.index("--png") + 1]
+    os.makedirs(out, exist_ok=True)
+    write_png(os.path.join(out, "icon.png"), icon, mask)
+    write_png(os.path.join(out, "icon-off.png"), crossed, crossed_mask)
+    print(f"wrote previews to {out}")

@@ -54,6 +54,8 @@ whenever AppleTalk is active:
 - The control panel shows the status and has two switches: *Listen over
   AppleTalk* and *Launch received applications*.
 
+![The ClassicRunHelper control panel on a Mac Plus running System 6.0.7](docs/control-panel.png)
+
 ## Using the host tool
 
 ```sh

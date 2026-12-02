@@ -147,6 +147,11 @@ def open_session(args):
     return sess
 
 
+def ostype_str(code):
+    """A four-character code for display; unprintable bytes (often NULs) become '.'."""
+    return "".join(ch if ch.isprintable() else "." for ch in code.decode("mac_roman"))
+
+
 def cmd_ls(args):
     sess = open_session(args)
     deadline = time.monotonic() + args.wait
@@ -154,7 +159,7 @@ def cmd_ls(args):
         files = retry_busy(sess, deadline, lambda: list_files(sess.ep, sess.dst))
         for name, ftype, creator, dlen, rlen, mtime in files:
             when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(mtime))
-            print(f"{ftype.decode('mac_roman'):4} {creator.decode('mac_roman'):4} {dlen:9} {rlen:9}  {when}  {name}")
+            print(f"{ostype_str(ftype)} {ostype_str(creator)} {dlen:9} {rlen:9}  {when}  {name}")
     finally:
         sess.close()
 
