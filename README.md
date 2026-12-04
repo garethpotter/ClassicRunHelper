@@ -64,6 +64,7 @@ python3 host/crh.py get NAME... [-o PATH|-] [--text | --macbinary]
 python3 host/crh.py ls
 python3 host/crh.py rm NAME...
 python3 host/crh.py ping
+python3 host/crh.py macs
 ```
 
 - **push** copies files over, replacing files with the same name, then launches the
@@ -78,9 +79,21 @@ python3 host/crh.py ping
 - **ls** lists the folder: type, creator, data and resource sizes, date, name.
 - **rm** deletes files.
 - **ping** shows the receiver's state, free system heap, and the running application.
+- **macs** lists every classic Mac running a receiver, with its address and state.
 
 The tool finds the receiver by its AppleTalk name, `<Chooser name>:CRHelper`.
-`-n NAME` picks a particular Mac if there are several.
+With one classic Mac on the network, that's all there is to it.
+
+### Several classic Macs
+
+Each Mac needs its own name in the Chooser. If two have the same name, the second
+one to start can't register it, and its control panel says that another Mac is
+already using the name.
+
+Choose a Mac with `-n NAME` (its Chooser name; case doesn't matter), or set
+`CRH_NAME` so that every command uses it. When more than one receiver answers and
+no name is given, the tool lists them and stops with exit code 5 rather than
+guess.
 
 It uses the first active wired Ethernet port. To choose another, use
 `-i INTERFACE` or set `CRH_INTERFACE`.
@@ -97,6 +110,7 @@ stderr. This makes the tool easy to script, or to hand to a coding agent:
 | 2 | no receiver found within `--wait` |
 | 3 | the classic Mac stayed busy for the whole `--wait` |
 | 4 | the classic Mac reported an error (file not found, disk full, file in use, ...) |
+| 5 | several classic Macs answered and none was chosen with `-n` or `CRH_NAME` |
 
 A typical loop for something that needs a data file beside it:
 

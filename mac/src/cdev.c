@@ -71,6 +71,17 @@ static void BuildStatus(CRHShared *sh, Str255 s)
         } else {
             Append(s, "\pListening.");
         }
+    } else if (sh->startErr == nbpDuplicate) {
+        StringHandle name = GetString(-16096);   /* the Chooser name, as the INIT used it */
+        Append(s, "\pAnother Mac is already using the name \"");
+        if (name && (*name)[0]) {
+            HLock((Handle)name);
+            Append(s, *name);
+            HUnlock((Handle)name);
+        } else {
+            Append(s, "\pMacintosh");
+        }
+        Append(s, "\p\". Give this Mac its own name in the Chooser, then turn listening off and on.");
     } else if (sh->startErr != noErr) {
         Append(s, "\pNot listening: AppleTalk error ");
         AppendNum(s, sh->startErr);

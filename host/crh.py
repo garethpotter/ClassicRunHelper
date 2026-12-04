@@ -8,12 +8,15 @@
   crh.py ls                                 list the receiver's folder
   crh.py get NAME... [-o PATH] [--text|--macbinary]   fetch files
   crh.py rm NAME...                         delete files
+  crh.py macs                               list the classic Macs running a receiver
 
 All commands take -i INTERFACE (default: $CRH_INTERFACE, else the first active
-wired Ethernet port; Wi-Fi usually doesn't pass AppleTalk).
+wired Ethernet port; Wi-Fi usually doesn't pass AppleTalk). Commands that talk
+to a receiver take -n NAME, the classic Mac's Chooser name (default: $CRH_NAME).
+Without a name they refuse to guess when more than one Mac answers.
 
 Exit codes: 0 ok, 1 error, 2 receiver not found, 3 Mac still busy after --wait,
-            4 the Mac reported an error writing a file.
+            4 the Mac reported an error, 5 several receivers and no -n.
 """
 
 import argparse
@@ -67,7 +70,7 @@ def cmd_lookup(args):
         node.close()
 
 
-EXIT_OK, EXIT_ERROR, EXIT_NOT_FOUND, EXIT_BUSY, EXIT_MAC_ERROR = 0, 1, 2, 3, 4
+EXIT_OK, EXIT_ERROR, EXIT_NOT_FOUND, EXIT_BUSY, EXIT_MAC_ERROR, EXIT_AMBIGUOUS = 0, 1, 2, 3, 4, 5
 
 
 class Fail(Exception):
@@ -97,9 +100,13 @@ class Session:
         if not found:
             self.dst = None
             return False
-        (self.obj, _t, _z), self.dst = sorted(found.items())[0]
         if len(found) > 1:
-            say(f"several receivers found; using {self.obj!r} (choose with -n)")
+            names = ", ".join(repr(o) for (o, _t, _z) in sorted(found))
+            raise Fail(EXIT_AMBIGUOUS, f"several receivers found ({names}); choose one with "
+                                       f"-n NAME or $CRH_NAME")
+        (self.obj, _t, _z), self.dst = next(iter(found.items()))
+        # stick to this Mac if we have to look it up again (after it restarts, say)
+        self.args.name = self.obj
         return True
 
     def wait_until_free(self, deadline, allow_running=False):
@@ -259,6 +266,25 @@ def cmd_ping(args):
         sess.close()
 
 
+def cmd_macs(args):
+    node = EtherTalkNode(args.interface, verbose=args.verbose)
+    try:
+        node.acquire_address()
+        found = find_receivers(node)
+        if not found:
+            raise Fail(EXIT_NOT_FOUND, f"no receivers found (=:{NBP_TYPE}@*)")
+        ep = ATPEndpoint(node)
+        for (obj, _t, _z), dst in sorted(found.items(), key=lambda kv: kv[0][0].lower()):
+            try:
+                info = ping(ep, dst)
+                state = describe_busy(info) if info["state"] != "idle" else "idle"
+            except TimeoutError:
+                state = "no reply"
+            print(f"{obj}\t{dst[0]}.{dst[1]}\t{state}")
+    finally:
+        node.close()
+
+
 def cmd_push(args):
     files = [MacFile.load(p) for p in args.files]
     if args.as_name:
@@ -350,15 +376,21 @@ def main():
     rm.add_argument("names", nargs="+", metavar="NAME")
     rm.set_defaults(func=cmd_rm)
 
+    mc = sub.add_parser("macs", help="list the classic Macs running a receiver, with their state")
+    mc.add_argument("-v", "--verbose", action="store_true")
+    mc.set_defaults(func=cmd_macs)
+
     for sp in (ls, g, rm):
         sp.add_argument("-w", "--wait", type=float, default=600,
                         help="seconds to wait while the receiver is busy or missing (default 600)")
 
-    for sp in (s, lk, p, pu, ls, g, rm):
+    for sp in (s, lk, p, pu, ls, g, rm, mc):
         sp.add_argument("-i", "--interface",
                         help="network interface (default: $CRH_INTERFACE, else the first active wired Ethernet port)")
     for sp in (p, pu, ls, g, rm):
-        sp.add_argument("-n", "--name", default="=", help="receiver's NBP object name (default: any)")
+        sp.add_argument("-n", "--name", default=os.environ.get("CRH_NAME") or "=",
+                        help="the classic Mac's Chooser name (default: $CRH_NAME, else whichever "
+                             "single receiver answers)")
         sp.add_argument("-v", "--verbose", action="store_true")
 
     args = ap.parse_args()
