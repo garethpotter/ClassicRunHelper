@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 
+import atalk.atp
 from atalk.atp import ATPEndpoint
 from atalk.bpf import BPFDevice, choose_interface, interface_active, is_wireless
 from atalk.ethertalk import EtherTalkNode, describe
@@ -476,8 +477,13 @@ def main():
                         help="the classic Mac's Chooser name (default: $CRH_NAME, else whichever "
                              "single receiver answers)")
         sp.add_argument("-v", "--verbose", action="store_true")
+        sp.add_argument("-r", "--reply-wait", type=float, metavar="SECONDS",
+                        help="keep asking this long for a reply (default about 6 s); "
+                             "an application running on the Mac may let the receiver "
+                             "answer only now and then")
 
     args = ap.parse_args()
+    atalk.atp.REPLY_WAIT = getattr(args, "reply_wait", None)
     try:
         args.interface = choose_interface(args.interface)
         if not interface_active(args.interface):

@@ -126,7 +126,10 @@ It uses the first active wired Ethernet port. To choose another, use
 
 Every command waits up to `-w` seconds (default 600) while the classic Mac is busy or
 can't be found. `push` and `run` also wait while an application is running; `get`, `ls` and
-`rm` work at any time. Results go to stdout; progress and status messages go to
+`rm` work at any time, but the receiver only answers when the running application
+lets it (when it calls `GetNextEvent` or `WaitNextEvent`): a request that gets no
+reply is given up after about 6 seconds, so for an application that checks
+events less often, give `-r SECONDS` (`--reply-wait`), e.g. `-r 20`. Results go to stdout; progress and status messages go to
 stderr. This makes the tool easy to script, or to hand to a coding agent:
 
 | exit code | meaning |

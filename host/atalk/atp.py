@@ -8,6 +8,9 @@ from .ethertalk import DDP_ATP
 
 TREQ, TRESP, TREL = 1, 2, 3
 EOM = 0x10
+# Seconds to keep retrying a request with no reply (None: just the retries
+# given). A receiver may answer only now and then, e.g. while a game runs.
+REPLY_WAIT = None
 ATP_MAX = 578
 
 
@@ -71,6 +74,8 @@ class ATPEndpoint:
         tid = self._tid
         got = {}
         last = nresp - 1
+        if REPLY_WAIT:
+            retries = max(retries, int(REPLY_WAIT / timeout + 0.999) - 1)
         for _attempt in range(retries + 1):
             missing = sum(1 << i for i in range(last + 1) if i not in got)
             self._send(dst, TREQ << 6, missing, tid, user, data)
