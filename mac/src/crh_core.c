@@ -2,6 +2,7 @@
 
 #include <AppleTalk.h>
 #include <Devices.h>
+#include <Events.h>
 #include <Files.h>
 #include <MacMemory.h>
 #include <OSUtils.h>
@@ -84,6 +85,7 @@ struct CRHState {
     PullSlot slot[kSlots];
 
     long lastJobId;                 /* finished job, to re-ack a retransmitted PUSH */
+    unsigned long lastRequest;      /* TickCount of the last request served */
     Boolean launchPending;
 };
 
@@ -581,6 +583,7 @@ static void HandleRequest(CRHState *s)
     Str63 app;
     Boolean appBusy;
 
+    s->lastRequest = TickCount();
     app[0] = 0;
     appBusy = s->busyProc && s->busyProc(s->busyRefCon, app);
     if (app[0] > 31) app[0] = 31;
@@ -692,7 +695,11 @@ OSErr CRH_Start(CRHState **out, short vRefNum, long dirID, ConstStr63Param prote
     }
     s->sock = apb.ATP.atpSocket;
 
-    chooserName = GetString(-16096);
+    /* System 7's Macintosh Name (Sharing Setup), else the System 6 Chooser name
+     * (which System 7 uses for the Owner Name) */
+    chooserName = GetString(-16413);
+    if (!chooserName || !(*chooserName)[0])
+        chooserName = GetString(-16096);
     if (chooserName && (*chooserName)[0]) {
         short n = (*chooserName)[0] > 32 ? 32 : (*chooserName)[0];
         BlockMove(*chooserName + 1, s->objName + 1, n);
@@ -760,6 +767,11 @@ void CRH_SetBusyProc(CRHState *s, CRHBusyProc proc, void *refCon)
         s->busyProc = proc;
         s->busyRefCon = refCon;
     }
+}
+
+unsigned long CRH_LastRequest(CRHState *s)
+{
+    return s ? s->lastRequest : 0;
 }
 
 int CRH_State(CRHState *s)

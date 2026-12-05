@@ -3,7 +3,11 @@
 #include "Retro68.r"
 #include "Dialogs.r"
 #include "Finder.r"
-#include "icons.r"
+#ifdef SYSTEM6
+#include "icons6.r"     /* the Mac Plus alone, in System 6 style */
+#else
+#include "icons.r"      /* framed with a slider, in System 7 style */
+#endif
 
 type 'INIT' { RETRO68_CODE_TYPE };
 type 'cdev' { RETRO68_CODE_TYPE };

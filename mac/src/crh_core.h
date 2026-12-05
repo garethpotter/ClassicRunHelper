@@ -38,6 +38,10 @@ void CRH_SetBusyProc(CRHState *s, CRHBusyProc proc, void *refCon);
 
 int CRH_State(CRHState *s);
 
+/* TickCount when the last request was served (0 if none), so a caller that
+ * sleeps between polls can stay awake while a host is busy with it. */
+unsigned long CRH_LastRequest(CRHState *s);
+
 /* Bytes received so far and total for the file being received. */
 void CRH_Progress(CRHState *s, long *done, long *total);
 

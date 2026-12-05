@@ -27,6 +27,8 @@ static CRHShared *FindShared(void)
         return NULL;
     if (Gestalt(kCRHGestalt, &resp) != noErr)
         return NULL;
+    if (((CRHShared *)resp)->version != kCRHSharedVersion)
+        return NULL;                    /* an older INIT still loaded: restart */
     return (CRHShared *)resp;
 }
 
@@ -71,8 +73,12 @@ static void BuildStatus(CRHShared *sh, Str255 s)
         } else {
             Append(s, "\pListening.");
         }
+    } else if (sh->engine == kCRHEngineNone && sh->wantListen) {
+        Append(s, "\pNot running: CRH Background isn't open. Put it in the Startup Items folder and restart, or open it.");
     } else if (sh->startErr == nbpDuplicate) {
-        StringHandle name = GetString(-16096);   /* the Chooser name, as the INIT used it */
+        StringHandle name = GetString(-16413);   /* the name the receiver used */
+        if (!name || !(*name)[0])
+            name = GetString(-16096);
         Append(s, "\pAnother Mac is already using the name \"");
         if (name && (*name)[0]) {
             HLock((Handle)name);
@@ -81,7 +87,7 @@ static void BuildStatus(CRHShared *sh, Str255 s)
         } else {
             Append(s, "\pMacintosh");
         }
-        Append(s, "\p\". Give this Mac its own name in the Chooser, then turn listening off and on.");
+        Append(s, "\p\". Give this Mac its own name (Chooser, or Sharing Setup on System 7), then turn listening off and on.");
     } else if (sh->startErr != noErr) {
         Append(s, "\pNot listening: AppleTalk error ");
         AppendNum(s, sh->startErr);
@@ -138,7 +144,7 @@ static void SavePrefs(DialogPtr d, short numItems)
     if (sh) {
         sh->wantListen = p.listen;
         sh->launchApps = p.launchApps;
-        if (p.listen) sh->startErr = noErr;     /* let the INIT try again */
+        if (p.listen) sh->startErr = noErr;     /* let the receiver try again */
     }
 }
 
@@ -154,6 +160,10 @@ static void InitControls(DialogPtr d, short numItems)
     } else if (h && GetHandleSize(h) >= (long)sizeof p) {
         p = *(CRHPrefs *)*h;
     }
+    if (sh && sh->engine != kCRHEngineHook)
+        SetDialogItemText(Item(d, numItems, iInfo),
+            "\pFiles are saved in the \"CRH Files\" folder on the startup disk. "
+            "CRH Background does the receiving.");
     SetControlValue((ControlHandle)Item(d, numItems, iListen), p.listen);
     SetControlValue((ControlHandle)Item(d, numItems, iLaunch), p.launchApps);
 }

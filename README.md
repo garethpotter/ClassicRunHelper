@@ -1,6 +1,6 @@
 # ClassicRunHelper
 
-Push programs from a modern Mac to a 68k Mac running System 6 over AppleTalk,
+Push programs from a modern Mac to a 68k Mac running System 6 or 7 over AppleTalk,
 run them there, and fetch files (logs, screenshots, output) back. It's meant for
 development: build with [Retro68](https://github.com/autc04/Retro68), then send
 the build to real hardware and run it with one command.
@@ -16,8 +16,10 @@ It has two parts:
   Ethernet) itself through BPF, so it needs no AppleTalk support from macOS (which
   dropped it in 10.6). It is pure Python 3 standard library.
 - **`mac/`**: the receiver for the classic Mac. **ClassicRunHelper** is a control panel
-  (cdev) with a built-in INIT that listens in the background. **CRH Receiver** is the
-  same receiver as an ordinary application, for testing.
+  (cdev) with a built-in INIT that listens in the background on System 6. On
+  System 7, **CRH Background**, a background-only application, does the listening and
+  the control panel shows its status. **CRH Receiver** is the same receiver as an
+  ordinary application, for testing.
 
 [PROTOCOL.md](PROTOCOL.md) describes the wire protocol: NBP for discovery, and
 ATP transactions in which the classic Mac pulls files from the host.
@@ -33,14 +35,15 @@ ATP transactions in which the classic Mac pulls files from the host.
 - **Classic Mac:** AppleTalk active in the Chooser, and reachable from Ethernet. A
   LocalTalk-only Mac needs a LocalTalk-to-EtherTalk bridge (developed with an
   AsantéTalk). An Ethernet-equipped Mac using EtherTalk Phase 2 should work directly.
-- Tested on a Mac Plus with System 6.0.7, **without MultiFinder**. Other
-  configurations are untested; see [Limitations](#limitations).
+- Tested on a Mac Plus with System 6.0.7, **without MultiFinder**. System 7 support
+  is new and not yet tested on hardware; see [Limitations](#limitations).
 
 ## Installing the receiver
 
 Build it (see [Building](#building)), or for a quick start copy
 `CRH Receiver` to the classic Mac and run it. For everyday use, put
-**ClassicRunHelper** in the System Folder and restart. Its icon appears during
+**ClassicRunHelper** in the System Folder and restart (on System 6, use
+`ClassicRunHelper-System6.bin`, whose icon suits that system). Its icon appears during
 startup (crossed out if listening is switched off). From then on it listens
 whenever AppleTalk is active:
 
@@ -55,6 +58,25 @@ whenever AppleTalk is active:
   AppleTalk* and *Launch received applications*.
 
 ![The ClassicRunHelper control panel on a Mac Plus running System 6.0.7](docs/control-panel.png)
+
+### System 7
+
+Install the **ClassicRunHelper** control panel as above (in the Control Panels
+folder), and put **CRH Background** (`CRHBackground.bin`) in the **Startup Items**
+folder, then restart. CRH Background has no windows or menus; the control panel
+shows whether it's running, and its switches work as before. Without the control
+panel, CRH Background still runs, with listening and launching on.
+
+- Received applications launch alongside whatever is running, from any application.
+- A push is refused as busy while **an application from the CRH Files folder** is
+  running, because that file, or a data file beside it, may be the one being
+  replaced. Quit it and the waiting push goes ahead. `get`, `ls` and `rm` work at
+  any time.
+- System 7 gives each application the memory its `SIZE` resource asks for, so make
+  sure a pushed application's partition is big enough. (Without MultiFinder, System 6
+  ignores this and hands the application all free memory.)
+- CRH Background only runs when the front application gives time to others. An
+  application that never calls `WaitNextEvent` stops the receiver until it quits.
 
 ## Using the host tool
 
@@ -145,10 +167,10 @@ damaged.
 
 ## Limitations
 
-- Developed and tested on System 6.0.7 without MultiFinder only. The receiver
-  uses the System 6 `_Launch` call, which replaces the running application. Under
-  MultiFinder or System 7 that would need `launchContinue` and a different
-  definition of "busy". That isn't done yet.
+- Developed and tested on System 6.0.7 without MultiFinder. The System 6 receiver
+  uses the `_Launch` call, which replaces the running application; System 6 with
+  MultiFinder isn't supported. System 7 uses CRH Background (System 7.0 or later),
+  which hasn't been tested on hardware yet.
 - Files go in one fixed folder. Names are plain file names (no paths), up to 31
   characters.
 - There's no authentication. Anyone on the AppleTalk network can push and run code,
@@ -165,8 +187,14 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=<retro68-build>/toolchain/m68k-apple-
 cmake --build build
 ```
 
-This produces `build/ClassicRunHelper.bin` (the control panel with its INIT) and
-`build/CRHReceiver.bin` (the test application), both MacBinary.
+This produces, all as MacBinary:
+
+- `build/ClassicRunHelper.bin`: the control panel with its INIT, with a System 7
+  style icon
+- `build/ClassicRunHelper-System6.bin`: the same, with a System 6 style icon (the
+  two differ only in the icon)
+- `build/CRHBackground.bin`: the System 7 background receiver
+- `build/CRHReceiver.bin`: the test application
 
 ## Licence
 

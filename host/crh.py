@@ -157,11 +157,15 @@ class Session:
                 try:
                     info = ping(self.ep, self.dst)
                 except TimeoutError:
+                    # registered but not answering: the Mac may be busy with something
+                    # that doesn't let the receiver run; look it up afresh next time
                     self.dst = None
-                    continue
-                if info["state"] == "idle" or (allow_running and info["state"] == "running"):
-                    return info
-                status = describe_busy(info)
+                    info = {}
+                    status = f"{self.obj} isn't answering (busy?)"
+                else:
+                    if info["state"] == "idle" or (allow_running and info["state"] == "running"):
+                        return info
+                    status = describe_busy(info)
             if time.monotonic() >= deadline:
                 code = EXIT_NOT_FOUND if info is None else EXIT_BUSY
                 raise Fail(code, f"gave up waiting: {status}")
@@ -443,6 +447,9 @@ def main():
         args.func(args)
     except RuntimeError as e:
         print(f"crh: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    except TimeoutError as e:
+        print(f"crh: no reply from the classic Mac ({e})", file=sys.stderr)
         return EXIT_ERROR
     except Fail as f:
         print(f"crh: {f}", file=sys.stderr)

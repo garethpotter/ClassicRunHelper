@@ -9,11 +9,16 @@
  * No MultiFinder: _Launch replaces the current application, so received apps
  * are launched only while the Finder is the current application, and pushes
  * are refused while anything else is running.
+ *
+ * On System 7 the INIT only sets up the shared state (settings and status
+ * for the cdev) and its Gestalt selector, then unloads: the receiving is done
+ * by the CRH Background application, which can launch apps alongside others.
  */
 
 #include <Retro68Runtime.h>
 #include <Files.h>
 #include <Gestalt.h>
+#include <Processes.h>
 #include <MacMemory.h>
 #include <OSUtils.h>
 #include <Resources.h>
@@ -145,35 +150,25 @@ static pascal OSErr GestaltProc(OSType selector, long *response)
     return noErr;
 }
 
-/* Find or create "CRH Files" at the root of the startup disk. */
-static OSErr FindFolder(short *vRefNum, long *dirID)
+/* System 7: a Gestalt function in a small system-heap block, so the INIT
+ * itself needn't stay loaded. Pascal: (OSType selector, long *response): OSErr */
+static void InstallGestaltStub(void)
 {
-    SysEnvRec env;
-    WDPBRec wd;
-    CInfoPBRec ci;
-    OSErr err;
-    short i;
-    char *z;
-
-    SysEnvirons(1, &env);
-    z = (char *)&wd;
-    for (i = 0; i < (short)sizeof wd; i++) z[i] = 0;
-    wd.ioVRefNum = env.sysVRefNum;
-    if ((err = PBGetWDInfoSync(&wd)) != noErr)
-        return err;
-    *vRefNum = wd.ioWDVRefNum;
-
-    z = (char *)&ci;
-    for (i = 0; i < (short)sizeof ci; i++) z[i] = 0;
-    ci.dirInfo.ioNamePtr = (StringPtr)kCRHFolderName;
-    ci.dirInfo.ioVRefNum = *vRefNum;
-    ci.dirInfo.ioDrDirID = fsRtDirID;
-    err = PBGetCatInfoSync(&ci);
-    if (err == noErr && (ci.dirInfo.ioFlAttrib & 0x10)) {
-        *dirID = ci.dirInfo.ioDrDirID;
-        return noErr;
-    }
-    return DirCreate(*vRefNum, fsRtDirID, kCRHFolderName, dirID);
+    unsigned short code[] = {
+        0x225F,             /* movea.l (sp)+,a1     return address */
+        0x205F,             /* movea.l (sp)+,a0     response */
+        0x588F,             /* addq.l  #4,sp        selector */
+        0x20BC, 0, 0,       /* move.l  #gShared,(a0) */
+        0x4257,             /* clr.w   (sp)         noErr */
+        0x4ED1              /* jmp     (a1) */
+    };
+    Ptr p = NewPtrSys(sizeof code);
+    if (!p)
+        return;
+    code[4] = (unsigned long)gShared >> 16;
+    code[5] = (unsigned long)gShared & 0xFFFF;
+    BlockMove(code, p, sizeof code);    /* flushes the caches on System 7 */
+    NewGestalt(kCRHGestalt, (SelectorFunctionUPP)p);
 }
 
 void _start(void)
@@ -199,11 +194,22 @@ void _start(void)
         gShared->launchApps = ((CRHPrefs *)*prefs)->launchApps;
     }
 
-    if (FindFolder(&gShared->vRefNum, &gShared->dirID) != noErr) {
+    if (CRH_FilesFolder(&gShared->vRefNum, &gShared->dirID) != noErr) {
         LogToShared(NULL, "Can't create the CRH Files folder");
         gShared->wantListen = false;
     } else {
         LogToShared(NULL, "Waiting for the Finder");
+    }
+
+    if (GetOSTrapAddress(0xA1AD) != GetToolTrapAddress(0xA89F) &&
+        Gestalt(gestaltSystemVersion, &gestaltResult) == noErr && gestaltResult >= 0x0700) {
+        /* System 7: CRH Background does the work; we can go */
+        gShared->engine = kCRHEngineNone;
+        if (gShared->wantListen)
+            LogToShared(NULL, "Waiting for CRH Background");
+        InstallGestaltStub();
+        ShowInitIcon(gShared->wantListen ? -4064 : -4063, true);
+        return;
     }
 
     /* Gestalt arrived in System 6.0.4; without it the cdev just can't see us */
