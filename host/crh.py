@@ -9,6 +9,7 @@
   crh.py ls                                 list the receiver's folder
   crh.py get NAME... [-o PATH] [--text|--macbinary]   fetch files
   crh.py rm NAME...                         delete files
+  crh.py run NAME                           launch an application already on the Mac
   crh.py macs                               list the classic Macs running a receiver
 
 All commands take -i INTERFACE (default: $CRH_INTERFACE, else the first active
@@ -32,7 +33,7 @@ from atalk.bpf import BPFDevice, choose_interface, interface_active, is_wireless
 from atalk.ethertalk import EtherTalkNode, describe
 from atalk.phase1 import device_name, phase1_filter_device, phase1_hint
 from crhproto import (NBP_TYPE, Busy, MacError, MacFile, delete_file, find_receivers, get_file,
-                      list_files, ping, push, to_macbinary)
+                      launch, list_files, ping, push, to_macbinary)
 
 
 
@@ -283,6 +284,39 @@ def cmd_rm(args):
         sess.close()
 
 
+def cmd_run(args):
+    sess = Session(args)
+    deadline = time.monotonic() + args.wait
+    try:
+        sess.wait_until_free(deadline)
+        while True:
+            try:
+                launch(sess.ep, sess.dst, args.name_to_run)
+                break
+            except Busy as b:
+                say(f"receiver busy: {b}")
+                sess.wait_until_free(deadline)
+            except MacError as e:
+                raise Fail(EXIT_MAC_ERROR, str(e))
+        say(f"launching {args.name_to_run!r} on {sess.obj}")
+        # The launch happens on the Mac's next turn; confirm it if we can. A short
+        # test run may already have finished, so not seeing it isn't an error.
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            sess.node.pump(1.0)
+            try:
+                info = ping(sess.ep, sess.dst)
+            except TimeoutError:
+                continue                # busy starting the app
+            if info["state"] == "running" and info.get("app", "").lower() == args.name_to_run.lower():
+                say(f"running {info['app']!r}")
+                return
+        say("not seen running yet (it may have finished already, or failed to start: "
+            "see the control panel on the Mac)")
+    finally:
+        sess.close()
+
+
 def describe_busy(info):
     if info["state"] == "running":
         return f"Mac is running {info.get('app') or 'an application'}"
@@ -420,6 +454,12 @@ def main():
     rm.add_argument("names", nargs="+", metavar="NAME")
     rm.set_defaults(func=cmd_rm)
 
+    ru = sub.add_parser("run", help="launch an application already in the receiver's folder")
+    ru.add_argument("name_to_run", metavar="NAME", help="the application's name on the Mac")
+    ru.add_argument("-w", "--wait", type=float, default=600,
+                    help="seconds to wait while the Mac is busy or the receiver is missing (default 600)")
+    ru.set_defaults(func=cmd_run)
+
     mc = sub.add_parser("macs", help="list the classic Macs running a receiver, with their state")
     mc.add_argument("-v", "--verbose", action="store_true")
     mc.set_defaults(func=cmd_macs)
@@ -428,10 +468,10 @@ def main():
         sp.add_argument("-w", "--wait", type=float, default=600,
                         help="seconds to wait while the receiver is busy or missing (default 600)")
 
-    for sp in (s, lk, p, pu, ls, g, rm, mc):
+    for sp in (s, lk, p, pu, ls, g, rm, mc, ru):
         sp.add_argument("-i", "--interface",
                         help="network interface (default: $CRH_INTERFACE, else the first active wired Ethernet port)")
-    for sp in (p, pu, ls, g, rm):
+    for sp in (p, pu, ls, g, rm, ru):
         sp.add_argument("-n", "--name", default=os.environ.get("CRH_NAME") or "=",
                         help="the classic Mac's Chooser name (default: $CRH_NAME, else whichever "
                              "single receiver answers)")

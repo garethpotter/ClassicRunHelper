@@ -16,11 +16,13 @@
 /* READ transactions kept in flight. Measured on the Plus behind an AsantéTalk:
  * 1 -> 15 KB/s, 2 -> 18 KB/s, 3 -> 19.5 KB/s; each costs 4.6 KB of system heap. */
 #define kSlots       2
-#define kProtoVer    3
+#define kProtoVer    4
 
 /* status codes in response user bytes (positive = busy, try again; negative = OSErr) */
 #define kStatusBusyReceiving 1
 #define kStatusBusyApp       2
+#define kStatusLaunchOff     3      /* LNCH: launching is switched off */
+#define kStatusNotApp        4      /* LNCH: the file isn't an application */
 
 #define FOURCC(a, b, c, d) (((long)(a) << 24) | ((long)(b) << 16) | ((long)(c) << 8) | (long)(d))
 #define CMD_PING FOURCC('P', 'I', 'N', 'G')
@@ -31,6 +33,7 @@
 #define CMD_STAT FOURCC('S', 'T', 'A', 'T')
 #define CMD_FGET FOURCC('F', 'G', 'E', 'T')
 #define CMD_DELE FOURCC('D', 'E', 'L', 'E')
+#define CMD_LNCH FOURCC('L', 'N', 'C', 'H')
 
 typedef struct {
     ATPParamBlock pb;
@@ -87,6 +90,7 @@ struct CRHState {
     long lastJobId;                 /* finished job, to re-ack a retransmitted PUSH */
     unsigned long lastRequest;      /* TickCount of the last request served */
     Boolean launchPending;
+    Boolean launchOff;              /* set by the caller: launching switched off */
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -570,6 +574,30 @@ static void DoDelete(CRHState *s, const AddrBlock *from, short tid, short len)
     Respond(s, from, tid, err, NULL, 0);
 }
 
+/* Launch an application that's already in the folder. Busy checks are done
+ * by the caller, as for PUSH. */
+static void DoLaunch(CRHState *s, const AddrBlock *from, short tid, short len)
+{
+    Str63 name;
+    FInfo fi;
+    OSErr err;
+
+    if (!GetName(s->reqBuf, len, name))
+        err = bdNamErr;
+    else if (s->launchOff)
+        err = kStatusLaunchOff;
+    else if ((err = HGetFInfo(s->vRefNum, s->dirID, name, &fi)) == noErr) {
+        if (fi.fdType != 'APPL') {
+            err = kStatusNotApp;
+        } else {
+            BlockMove(name, s->name, name[0] + 1);
+            s->launchPending = true;
+            Log(s, "Launching %p", name);
+        }
+    }
+    Respond(s, from, tid, err, NULL, 0);
+}
+
 /* ----------------------------------------------------------------- requests */
 
 static void HandleRequest(CRHState *s)
@@ -628,6 +656,16 @@ static void HandleRequest(CRHState *s)
         } else {
             PumpJob(s);       /* starts the READs, or finishes an empty file */
         }
+        return;
+    }
+
+    if (cmd == CMD_LNCH) {
+        if (s->state != kCRHIdle || s->launchPending)
+            Respond(s, &from, tid, kStatusBusyReceiving, NULL, 0);
+        else if (appBusy)
+            Respond(s, &from, tid, kStatusBusyApp, NULL, 0);
+        else
+            DoLaunch(s, &from, tid, len);
         return;
     }
 
@@ -767,6 +805,12 @@ void CRH_SetBusyProc(CRHState *s, CRHBusyProc proc, void *refCon)
         s->busyProc = proc;
         s->busyRefCon = refCon;
     }
+}
+
+void CRH_SetLaunchEnabled(CRHState *s, Boolean enabled)
+{
+    if (s)
+        s->launchOff = !enabled;
 }
 
 unsigned long CRH_LastRequest(CRHState *s)

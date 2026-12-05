@@ -85,6 +85,7 @@ python3 host/crh.py push FILE... [--no-launch] [--as NAME] [-w SECONDS]
 python3 host/crh.py get NAME... [-o PATH|-] [--text | --macbinary]
 python3 host/crh.py ls
 python3 host/crh.py rm NAME...
+python3 host/crh.py run NAME
 python3 host/crh.py ping
 python3 host/crh.py macs
 ```
@@ -100,6 +101,9 @@ python3 host/crh.py macs
   - `--macbinary` writes a `.bin` file.
 - **ls** lists the folder: type, creator, data and resource sizes, date, name.
 - **rm** deletes files.
+- **run** launches an application that's already in the folder, for example to
+  run a build again without sending it. It waits while the Mac is busy, as
+  `push` does, then checks that the application is running.
 - **ping** shows the receiver's state, free system heap, and the running application.
 - **macs** lists every classic Mac running a receiver, with its address and state.
 
@@ -121,7 +125,7 @@ It uses the first active wired Ethernet port. To choose another, use
 `-i INTERFACE` or set `CRH_INTERFACE`.
 
 Every command waits up to `-w` seconds (default 600) while the classic Mac is busy or
-can't be found. `push` also waits while an application is running; `get`, `ls` and
+can't be found. `push` and `run` also wait while an application is running; `get`, `ls` and
 `rm` work at any time. Results go to stdout; progress and status messages go to
 stderr. This makes the tool easy to script, or to hand to a coding agent:
 

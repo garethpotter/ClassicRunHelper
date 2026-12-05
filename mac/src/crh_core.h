@@ -29,12 +29,16 @@ OSErr CRH_Start(CRHState **out, short vRefNum, long dirID, ConstStr63Param prote
 
 void CRH_Poll(CRHState *s);
 
-/* True once a file has arrived that should be launched; fills in where it is
- * and clears the flag. */
+/* True once a file has arrived that should be launched, or the host has asked
+ * to launch one already here; fills in where it is and clears the flag. */
 Boolean CRH_TakeLaunch(CRHState *s, short *vRefNum, long *dirID, Str63 name);
 
 /* Install a busy check; pushes are refused while it returns true. */
 void CRH_SetBusyProc(CRHState *s, CRHBusyProc proc, void *refCon);
+
+/* Whether received applications may be launched (default yes). A launch
+ * request (LNCH) is refused while this is off. */
+void CRH_SetLaunchEnabled(CRHState *s, Boolean enabled);
 
 int CRH_State(CRHState *s);
 

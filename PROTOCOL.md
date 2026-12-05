@@ -1,4 +1,4 @@
-# ClassicRunHelper protocol (version 3)
+# ClassicRunHelper protocol (version 4)
 
 Transport: AppleTalk ATP, at-least-once transactions (no XO). All integers big-endian.
 The ATP user bytes of a request carry a four-character command code.
@@ -16,7 +16,7 @@ Response (1 packet): user bytes = 0, data:
 
 | off | size | field |
 |----:|-----:|-------|
-| 0 | 2 | protocol version (3) |
+| 0 | 2 | protocol version (4) |
 | 2 | 1 | state: 0 idle, 1 receiving, 2 finishing, 3 running an application |
 | 3 | 1 | 0 |
 | 4 | 4 | free bytes in the system heap |
@@ -49,7 +49,7 @@ Response user bytes = status:
 |------:|---------|
 | 0 | accepted; the receiver starts sending `READ`s |
 | 1 | busy: receiving another file (or about to launch one); try again later |
-| 2 | busy: an application other than the Finder is running; try again later |
+| 2 | busy: an application is running (System 6: anything but the Finder; System 7: an application from the receiver's folder); try again later |
 | < 0 | OSErr: refused (bad name, disk full, file in use, ...) |
 
 A `PUSH` repeating the job id of the current or just-finished job is
@@ -110,3 +110,20 @@ an application still has open can be read.
 
 ### `DELE`
 Request: Pascal-string name. Response: status only.
+
+### `LNCH` (version 4)
+Launch an application that is already in the receiver's folder.
+Request: Pascal-string name. Response user bytes = status:
+
+| value | meaning |
+|------:|---------|
+| 0 | accepted; the receiver launches it on its next turn |
+| 1, 2 | busy, as for `PUSH` |
+| 3 | launching is switched off in the control panel |
+| 4 | the file isn't an application (type `APPL`) |
+| < 0 | OSErr, e.g. -43 file not found |
+
+A version 3 receiver answers -50 (paramErr). Success means only that the launch
+was queued: a launch that then fails (for example, not enough memory) is
+reported in the control panel. The host can `PING` to see the application
+running.

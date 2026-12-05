@@ -137,6 +137,7 @@ static void Service(void)
     sh->listening = gCRH != NULL;
 
     if (gCRH) {
+        CRH_SetLaunchEnabled(gCRH, sh->launchApps);
         CRH_Poll(gCRH);
         sh->state = CRH_State(gCRH);
         CRH_Progress(gCRH, &sh->done, &sh->total);

@@ -174,6 +174,10 @@ MAC_EPOCH_OFFSET = 2082844800      # seconds from 1904-01-01 to 1970-01-01 (Mac 
 
 class MacError(Exception):
     def __init__(self, err, what):
+        if err > 0:                     # a receiver status with its own message
+            super().__init__(what)
+            self.err = err
+            return
         super().__init__(f"{what}: Mac error {err}" + {-43: " (file not found)", -37: " (bad name)",
                                                        -47: " (file busy)", -54: " (file locked/open)"}.get(err, ""))
         self.err = err
@@ -244,6 +248,29 @@ def get_file(ep, dst, name, progress=None):
 def delete_file(ep, dst, name):
     (status, _), = ep.request(dst, DELE, pstr(name))
     _check(status, name)
+
+
+LNCH = fourcc("LNCH")
+LAUNCH_OFF, NOT_APP = 3, 4
+
+
+def launch(ep, dst, name):
+    """Ask the receiver to launch `name`, already in its folder (protocol 4).
+    Raises Busy if it can't now, MacError if it won't."""
+    (status, _), = ep.request(dst, LNCH, pstr(name))
+    status = signed32(status)
+    if status == BUSY_RECEIVING:
+        raise Busy("receiving a file")
+    if status == BUSY_APP:
+        raise Busy("running an application")
+    if status == LAUNCH_OFF:
+        raise MacError(status, f"{name}: launching is switched off in the control panel")
+    if status == NOT_APP:
+        raise MacError(status, f"{name}: not an application")
+    if status == -50:
+        raise MacError(status, f"{name}: the receiver is too old to launch on request; update it")
+    if status:
+        raise MacError(status, name)
 
 
 def to_macbinary(mf):
