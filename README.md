@@ -123,6 +123,18 @@ python3 host/crh.py get "Game Log" --text -o game-log.txt
 `sniff` and `lookup` are for troubleshooting: they show the EtherTalk traffic on
 the wire and every NBP name on the network.
 
+**AsantéTalk in Phase 1.** The tool speaks EtherTalk Phase 2 only. An AsantéTalk
+picks Phase 1 or Phase 2 when it powers on, apparently from what it hears on the
+Ethernet. In Phase 1, the Macs behind it still see each other, and can see Macs behind other bridges, but the tool sees nothing. When no receiver is found (and after every `lookup`), the tool listens for Phase 1 traffic and says so if it finds any.
+To fix it, switch the bridges off, keep Phase 2 traffic going from the host, and switch them back on one at a time:
+
+```sh
+while true; do python3 host/crh.py lookup -t 1 --no-phase1-check; done
+```
+
+The `--no-phase1-check` flag matters here: without it, each lookup also sends a
+Phase 1 probe.
+
 ### Speed
 
 On a Mac Plus behind an AsantéTalk bridge, the network runs at about 19 KB/s,

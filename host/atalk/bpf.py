@@ -47,6 +47,23 @@ def _ethertalk_filter():
         (RET_K, 0, 0, 0),           # 9: drop
         (RET_K, 0, 0, 0xFFFF),      # 10: accept
     ]
+    return _assemble(prog)
+
+
+def phase1_filter():
+    """Accept only Ethernet II frames of type DDP (0x809B) or AARP (0x80F3): EtherTalk
+    Phase 1, which an AsantéTalk may pick at power-on instead of Phase 2."""
+    prog = [
+        (LD_H_ABS, 0, 0, 12),       # 0: ethertype
+        (JEQ_K, 1, 0, 0x809B),      # 1: DDP -> accept (3)
+        (JEQ_K, 0, 1, 0x80F3),      # 2: AARP -> accept (3), else drop (4)
+        (RET_K, 0, 0, 0xFFFF),      # 3: accept
+        (RET_K, 0, 0, 0),           # 4: drop
+    ]
+    return _assemble(prog)
+
+
+def _assemble(prog):
     raw = b"".join(struct.pack("=HBBI", *ins) for ins in prog)
     return len(prog), raw
 
@@ -107,7 +124,7 @@ def choose_interface(requested=None):
 
 
 class BPFDevice:
-    def __init__(self, ifname, promisc=True):
+    def __init__(self, ifname, promisc=True, bpf_filter=None):
         self.ifname = ifname
         self.mac = interface_mac(ifname)
         self.fd = self._open()
@@ -116,7 +133,7 @@ class BPFDevice:
         fcntl.ioctl(self.fd, BIOCIMMEDIATE, struct.pack("I", 1))
         fcntl.ioctl(self.fd, BIOCSHDRCMPLT, struct.pack("I", 1))
         fcntl.ioctl(self.fd, BIOCSSEESENT, struct.pack("I", 0))
-        n, raw = _ethertalk_filter()
+        n, raw = bpf_filter or _ethertalk_filter()
         self._insns = ctypes.create_string_buffer(raw, len(raw))
         fcntl.ioctl(self.fd, BIOCSETF, struct.pack("I4xQ", n, ctypes.addressof(self._insns)))
         if promisc:

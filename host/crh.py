@@ -2,7 +2,8 @@
 """ClassicRunHelper host tool.
 
   crh.py sniff  [-t SECONDS]                show EtherTalk traffic
-  crh.py lookup [PATTERN]                   NBP lookup, e.g. "=:=@*" (default)
+  crh.py lookup [PATTERN]                   NBP lookup, e.g. "=:=@*" (default); also
+                                            warns about EtherTalk Phase 1 devices
   crh.py ping                               query the receiver on the classic Mac
   crh.py push FILE... [--no-launch] [-w S]  send files, then launch the last application
   crh.py ls                                 list the receiver's folder
@@ -29,6 +30,7 @@ import time
 from atalk.atp import ATPEndpoint
 from atalk.bpf import BPFDevice, choose_interface, interface_active, is_wireless
 from atalk.ethertalk import EtherTalkNode, describe
+from atalk.phase1 import device_name, phase1_filter_device, phase1_hint
 from crhproto import (NBP_TYPE, Busy, MacError, MacFile, delete_file, find_receivers, get_file,
                       list_files, ping, push, to_macbinary)
 
@@ -36,17 +38,26 @@ from crhproto import (NBP_TYPE, Busy, MacError, MacFile, delete_file, find_recei
 
 def cmd_sniff(args):
     dev = BPFDevice(args.interface)
+    p1 = phase1_filter_device(args.interface)
     print(f"sniffing EtherTalk on {args.interface} for {args.time}s ...")
     end = time.monotonic() + args.time
-    count = 0
+    count, p1_seen = 0, {}
     try:
         while time.monotonic() < end:
-            for f in dev.recv(end - time.monotonic()):
+            for f in dev.recv(min(0.1, end - time.monotonic())):
                 count += 1
                 print(f"{time.strftime('%H:%M:%S')} {describe(f)}")
+            for f in p1.recv(0):
+                p1_seen[f[6:12]] = p1_seen.get(f[6:12], 0) + 1
     except KeyboardInterrupt:
         pass
+    finally:
+        p1.close()
     print(f"{count} frames")
+    if p1_seen:
+        who = ", ".join(f"{device_name(m)} ({n})" for m, n in sorted(p1_seen.items()))
+        print(f"also {sum(p1_seen.values())} EtherTalk Phase 1 frames, not shown, from: {who}")
+        print(f"crh.py only speaks Phase 2; see `{prog()} lookup` for how to fix that")
 
 
 def parse_entity(s):
@@ -68,6 +79,10 @@ def cmd_lookup(args):
             print(f"{o}:{t}@{z}  ->  {net}.{nd}:{sock}")
     finally:
         node.close()
+    # Phase 2 devices can answer while bridged Macs sit unseen in Phase 1, so check
+    # unless told not to (the fix-it loop must not send Phase 1 probes at booting bridges)
+    if not args.no_phase1_check:
+        check_phase1(args)
 
 
 EXIT_OK, EXIT_ERROR, EXIT_NOT_FOUND, EXIT_BUSY, EXIT_MAC_ERROR, EXIT_AMBIGUOUS = 0, 1, 2, 3, 4, 5
@@ -84,6 +99,23 @@ def say(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
+def prog():
+    return f"python3 {sys.argv[0]}"
+
+
+def check_phase1(args):
+    """If anything on the network is using EtherTalk Phase 1 (typically an AsantéTalk
+    that powered up in the wrong mode), explain on stderr. Never fails the command."""
+    try:
+        hint = phase1_hint(args.interface, lookup_cmd=f"{prog()} lookup -i {args.interface} -t 1 --no-phase1-check")
+    except (OSError, RuntimeError) as e:
+        if getattr(args, "verbose", False):
+            say(f"(couldn't check for Phase 1 devices: {e})")
+        return
+    if hint:
+        say(hint)
+
+
 class Session:
     """Our EtherTalk node plus the receiver we talk to."""
 
@@ -94,6 +126,7 @@ class Session:
         self.ep = ATPEndpoint(self.node)
         self.dst = None
         self.obj = None
+        self.checked_phase1 = False
 
     def find(self):
         found = find_receivers(self.node, self.args.name)
@@ -117,6 +150,9 @@ class Session:
             if self.dst is None and not self.find():
                 status = f"no receiver found ({self.args.name}:{NBP_TYPE}@*)"
                 info = None
+                if not self.checked_phase1:
+                    self.checked_phase1 = True
+                    check_phase1(self.args)
             else:
                 try:
                     info = ping(self.ep, self.dst)
@@ -255,6 +291,7 @@ def cmd_ping(args):
     sess = Session(args)
     try:
         if not sess.find():
+            check_phase1(args)
             raise Fail(EXIT_NOT_FOUND, f"no receiver found ({args.name}:{NBP_TYPE}@*) - is it running on the Mac?")
         t = time.monotonic()
         info = ping(sess.ep, sess.dst)
@@ -272,6 +309,7 @@ def cmd_macs(args):
         node.acquire_address()
         found = find_receivers(node)
         if not found:
+            check_phase1(args)
             raise Fail(EXIT_NOT_FOUND, f"no receivers found (=:{NBP_TYPE}@*)")
         ep = ATPEndpoint(node)
         for (obj, _t, _z), dst in sorted(found.items(), key=lambda kv: kv[0][0].lower()):
@@ -347,6 +385,8 @@ def main():
     lk.add_argument("pattern", nargs="?", default="=:=@*")
     lk.add_argument("-t", "--time", type=float, default=4)
     lk.add_argument("-v", "--verbose", action="store_true")
+    lk.add_argument("--no-phase1-check", action="store_true",
+                    help="skip checking for (and probing) EtherTalk Phase 1 devices")
     lk.set_defaults(func=cmd_lookup)
 
     p = sub.add_parser("ping", help="query the receiver")
