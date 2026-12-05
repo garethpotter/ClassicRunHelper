@@ -103,7 +103,9 @@ static void Launch(short vRefNum, long dirID, ConstStr63Param name)
         for (i = 0; i < (short)sizeof lp; i++) z[i] = 0;
         lp.launchBlockID = extendedBlock;
         lp.launchEPBLength = extendedBlockLen;
-        lp.launchControlFlags = launchContinue | launchNoFileFlags;
+        /* minimum partition: leaves room for other apps, and on a 4 MB Mac
+         * the preferred size often won't fit anyway */
+        lp.launchControlFlags = launchContinue | launchNoFileFlags | launchUseMinimum;
         lp.launchAppSpec = &spec;
         err = LaunchApplication(&lp);
     }

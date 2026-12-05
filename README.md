@@ -72,8 +72,8 @@ panel, CRH Background still runs, with listening and launching on.
   running, because that file, or a data file beside it, may be the one being
   replaced. Quit it and the waiting push goes ahead. `get`, `ls` and `rm` work at
   any time.
-- System 7 gives each application the memory its `SIZE` resource asks for, so make
-  sure a pushed application's partition is big enough. (Without MultiFinder, System 6
+- On System 7, CRH Background launches applications with the *minimum* memory size
+  from their `SIZE` resource, so make sure that is big enough. (Without MultiFinder, System 6
   ignores this and hands the application all free memory.)
 - CRH Background only runs when the front application gives time to others. An
   application that never calls `WaitNextEvent` stops the receiver until it quits.
