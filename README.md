@@ -35,8 +35,7 @@ ATP transactions in which the classic Mac pulls files from the host.
 - **Classic Mac:** AppleTalk active in the Chooser, and reachable from Ethernet. A
   LocalTalk-only Mac needs a LocalTalk-to-EtherTalk bridge (developed with an
   AsantéTalk). An Ethernet-equipped Mac using EtherTalk Phase 2 should work directly.
-- Tested on a Mac Plus with System 6.0.7, **without MultiFinder**. System 7 support
-  is new and not yet tested on hardware; see [Limitations](#limitations).
+- Tested on Macs Plus with System 6.0.7, **without MultiFinder** and System 7.0.1.
 
 ## Installing the receiver
 
